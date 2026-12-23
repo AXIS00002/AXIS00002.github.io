@@ -19,15 +19,15 @@
 <form id="searchForm"><div class="row">
  <div class="field"><label for="shop">店铺</label><input id="shop" value="lovestyle" placeholder="店铺代码或店铺 URL" required></div>
  <div class="field"><label for="keyword">型号／关键词</label><input id="keyword" placeholder="例如 BCI-330（可留空）"></div>
- <button id="allShop" class="primary" type="submit">一键获取全店</button><button id="search" type="submit">按关键词获取</button><button id="stop" type="button" disabled>停止</button>
+ <button id="allShop" class="primary" type="submit">一键获取全店</button><button id="search" type="submit">按关键词获取</button><button id="stop" type="button" disabled>暂停</button><button id="resume" type="button" class="primary" hidden>继续获取全部</button>
 </div>
 <details class="advanced"><summary>更多条件</summary><div class="row">
  <div class="field"><label for="excluded">排除关键词</label><input id="excluded" placeholder="例如 洗浄"></div>
- <div class="field"><label for="maxPages">关键词查询最多获取</label><select id="maxPages"><option value="10">10 页 / 300 件</option><option value="30">30 页 / 900 件</option><option value="100">100 页 / 3000 件</option></select></div>
+ <div class="field"><label for="maxPages">关键词查询范围</label><select id="maxPages"><option value="0" selected>全部匹配商品（自动分批）</option><option value="10">10 页 / 300 件</option><option value="30">30 页 / 900 件</option><option value="100">100 页 / 3000 件</option></select></div>
  <div class="field"><label for="availability">商品状态</label><select id="availability"><option value="0">全部</option><option value="1">可购买</option></select></div>
  <div class="field"><label for="carrier">说明版本</label><select id="carrier"><option value="0">PC</option><option value="2">手机版</option></select></div>
 </div></details></form>
-<p id="status" role="status" aria-live="polite">填写 API 设置和店铺后，点击“一键获取全店”。全店模式不使用关键词、排除词、在售筛选或页数限制。</p>
+<p id="status" role="status" aria-live="polite">填写 API 设置和店铺后，按关键词获取会自动分批查询全部匹配商品。一键获取全店会忽略关键词、排除词、在售筛选和页数限制。</p>
 </section>
 <section class="panel" aria-label="商品结果">
 <div class="toolbar"><span class="counter" id="counter">0 件商品</span><button id="copyUrls" disabled>复制 URL</button><button id="copyInfo" class="primary" disabled>复制补录资料</button><button id="exportCsv" disabled>导出 CSV</button><input id="filter" aria-label="筛选已获取结果" placeholder="筛选已获取结果"></div>
@@ -61,39 +61,92 @@ function excelCell(value){let v=String(value??'');if(/^[\s]*[=+@-]/.test(v)||/^0
 function toCsv(items){const rows=[['商品URL','商品管理番号_URL_ID','API_itemCode','商品名','キャッチコピー','API商品说明','说明版本'],...items.map(p=>[p.url,p.id,p.apiCode,p.name,p.catchcopy,p.caption,p.carrier])];return '\uFEFF'+rows.map(r=>r.map(excelCell).join(',')).join('\r\n');}
 function abortError(){return new DOMException('已停止','AbortError');}
 function delay(ms,signal){return new Promise((resolve,reject)=>{if(signal.aborted)return reject(abortError());const cancel=()=>{clearTimeout(timer);reject(abortError());};const timer=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve();},ms);signal.addEventListener('abort',cancel,{once:true});});}
+// Serialize requests for both buttons, including resumes and transient retries.
+const PAGE_SIZE=30, MAX_PAGES=100, MAX_ITEMS=PAGE_SIZE*MAX_PAGES, GAP_MS=1150;
+let nextCall=0;
 async function fetchPage(params,signal,notify){
- for(let retry=0;retry<=3;retry++){
+ for(let retry=0;;retry++){
+  const wait=nextCall-performance.now();
+  if(wait>0)await delay(Math.ceil(wait),signal);
   if(signal.aborted)throw abortError();
-  const request=new AbortController(),cancel=()=>request.abort();signal.addEventListener('abort',cancel,{once:true});const timer=setTimeout(()=>request.abort(),25000);
-  let response,body;
-  try{response=await fetch(ENDPOINT+'?'+params.toString(),{signal:request.signal,credentials:'omit',referrerPolicy:'no-referrer'});body=await response.text();}
-  catch(e){if(signal.aborted)throw abortError();throw Error(e.name==='AbortError'?'API 请求超时，请稍后重试。':'无法连接 API，请检查网络和应用允许的来源域名设置。');}
-  finally{clearTimeout(timer);signal.removeEventListener('abort',cancel);}
-  if([429,503].includes(response.status)&&retry<3){const seconds=Number(response.headers.get('Retry-After'));const ms=seconds>0?Math.min(seconds*1000,120000):5000*2**retry;notify(`API 繁忙，${Math.ceil(ms/1000)} 秒后重试（${retry+1}/3）。`);await delay(ms,signal);continue;}
-  let data;try{data=JSON.parse(body);}catch{throw Error(`API 返回非 JSON 内容（HTTP ${response.status}）。`);}
+  nextCall=performance.now()+GAP_MS;
+  const request=new AbortController(),cancel=()=>request.abort();
+  signal.addEventListener('abort',cancel,{once:true});
+  const timer=setTimeout(cancel,25000);
+  let response,body,issue='';
+  try{
+   response=await fetch(ENDPOINT+'?'+params.toString(),{signal:request.signal,credentials:'omit',referrerPolicy:'no-referrer'});
+   body=await response.text();
+   if([408,429,500,502,503,504].includes(response.status))issue='API 暂时不可用（HTTP '+response.status+'）';
+  }catch(e){
+   if(signal.aborted)throw abortError();
+   issue=request.signal.aborted?'API 请求超时':'网络连接失败';
+  }finally{clearTimeout(timer);signal.removeEventListener('abort',cancel);}
+  if(signal.aborted)throw abortError();
+  if(issue){
+   const after=response?.headers.get('Retry-After');
+   const ms=after ? (Number.isFinite(+after)?+after*1000:Date.parse(after)-Date.now()) : 0;
+   const backoff=Math.max(ms||0, (response?.status===429?5000:2000)*2**retry);
+   nextCall=Math.max(nextCall,performance.now()+backoff);
+   if(retry>=3)throw Error(issue+'，已重试 3 次。');
+   notify(issue+'，'+Math.ceil(backoff/1000)+' 秒后重试（'+(retry+1)+'/3）。');
+   continue;
+  }
+  let data;
+  try{data=JSON.parse(body);}catch{throw Error('API 返回非 JSON 内容（HTTP '+response.status+'）。');}
   if(response.status===404&&data.error==='not_found')return {items:[],count:0,pageCount:0};
-  if(!response.ok||data.error){let reason=String(data.error_description||data.error||`HTTP ${response.status}`);for(const name of ['applicationId','accessKey']){const secret=params.get(name);if(secret)reason=reason.split(secret).join('[已隐藏]');}throw Error(reason);}
-  const list=data.items??data.Items;if(!Array.isArray(list))throw Error('API 返回格式异常：未找到商品数组。');return {...data,items:list};
+  if(!response.ok||data.error){
+   let reason=String(data.error_description||data.error||'HTTP '+response.status);
+   for(const name of ['applicationId','accessKey']){
+    const secret=params.get(name);
+    if(secret)reason=reason.split(secret).join('[已隐藏]');
+   }
+   throw Error(reason);
+  }
+  const items=data.items??data.Items;
+  if(!Array.isArray(items))throw Error('API 返回格式异常，未找到商品数组。');
+  if(data.count==null||data.count===''||!Number.isSafeInteger(+data.count)||+data.count<0)throw Error('API 未返回有效总数。');
+  return {...data,count:+data.count,items};
  }
 }
-async function retrieve(query,signal,onPage,notify,request=fetchPage,pause=delay){
- const collected=new Map();let total=0,pageCount=1,pages=0;
- for(let page=1;page<=pageCount;page++){
-  const params=new URLSearchParams({applicationId:query.applicationId,accessKey:query.accessKey,shopCode:query.shop,hits:'30',page:String(page),format:'json',formatVersion:'2',availability:query.availability,carrier:query.carrier,imageFlag:'0',elements:ITEM_FIELDS});
-  if(query.keyword)params.set('keyword',query.keyword);if(query.excluded)params.set('NGKeyword',query.excluded);
-  notify(`正在获取第 ${page} 页，已整理 ${collected.size} 件商品…`);
-  const data=await request(params,signal,notify);if(signal.aborted)throw abortError();pages=page;
-  total=Number(data.count??0);pageCount=Math.min(Math.max(1,Number(data.pageCount)||Math.ceil(total/30)||1),query.maxPages,100);
-  const added=appendItems(collected,data.items,query.carrier);
-  if(added.length)onPage(added,{append:true,total,page,pageCount});if(!data.items.length)break;
-  if(page<pageCount)await pause(2500,signal);
- }
- return {total,pages,count:collected.size,incomplete:total>collected.size};
+
+function newBatch(genre='',low=0,high=999999999,ancestors=[]){
+ return {genre,low,high,ancestors,page:1,seen:new Set(),count:null,reverse:false,emptyRetry:false};
 }
-function appendItems(collected,items,carrier){
+function newTask(query,allShop){
+ // Keep only filters and progress in memory. Credentials come from the form on each run.
+ const {shop,keyword,excluded,availability,carrier,maxPages}=query;
+ const base={shopCode:shop,availability:allShop?'0':availability,carrier,imageFlag:'0',format:'json',formatVersion:'2'};
+ if(!allShop&&keyword)base.keyword=keyword;
+ if(!allShop&&excluded)base.NGKeyword=excluded;
+ return {base,allShop,limit:allShop?0:maxPages,queue:[newBatch()],seen:new Set(),total:null,
+         requests:0,finished:0,raw:0,duplicates:0,invalid:0,empty:0,short:0,recovered:0,notes:new Set()};
+}
+function summary(t){
+ return '已整理 '+t.seen.size+' / '+(t.total??'…')+' 件 · 已请求 '+t.requests+' 次';
+}
+function diagnostics(t){
+ return ['收到 '+t.raw+' 条','重复 '+t.duplicates+' 条',t.invalid?'无有效编号 '+t.invalid+' 条':'',
+         t.short?'返回不足的页数 '+t.short:'',t.empty?'提前空页 '+t.empty+' 次':'',t.recovered?'反向补回 '+t.recovered+' 件':''].filter(Boolean).join(' · ');
+}
+function priceOf(raw){
+ const value=(raw?.Item??raw?.item??raw)?.itemPrice;
+ return Number.isSafeInteger(+value)&&+value>0?+value:null;
+}
+function addItems(t,job,items,onPage){
  const added=[];
- for(const raw of items){const item=raw.Item||raw.item||raw;const key=String(item.itemCode||'')||safeUrl(item.itemUrl,true);if(!key||collected.has(key))continue;const p=normalizeItem(raw,carrier);collected.set(key,p);added.push(p);}
- return added;
+ t.raw+=items.length;
+ for(const raw of items){
+  const item=raw?.Item??raw?.item??raw;
+  const key=String(item?.itemCode||'')||safeUrl(item?.itemUrl,true);
+  if(!key){t.invalid++;continue;}
+  job.seen.add(key);
+  if(t.seen.has(key)){t.duplicates++;continue;}
+  const p=normalizeItem(raw,t.base.carrier);
+  t.seen.add(key);added.push(p);
+ }
+ if(job.reverse)t.recovered+=added.length;
+ if(added.length)onPage(added);
 }
 function childGenres(data,current,ancestors=[]){
  let info=data.genreInformation??data.GenreInformation;
@@ -104,96 +157,191 @@ function childGenres(data,current,ancestors=[]){
  for(const raw of children){const g=raw.child??raw.Child??raw;const id=String(g.genreId??'');if(/^\d+$/.test(id)&&id!=='0'&&id!==String(current)&&!ancestors.includes(id)&&Number(g.itemCount??1)>0)ids.add(id);}
  return [...ids];
 }
-async function retrieveAll(query,signal,onPage,notify,request=fetchPage,pause=delay){
- // Every query stays below the documented 100-page limit. Inclusive price
- // boundaries intentionally overlap; itemCode deduplication removes repeats.
- const collected=new Map(),visited=new Set(),warnings=[];
- let total=0,requests=0,finished=0,pendingItems=[],queue=[{genre:'',low:0,high:999999999,ancestors:[]}];
- const base={applicationId:query.applicationId,accessKey:query.accessKey,shopCode:query.shop,hits:'30',format:'json',formatVersion:'2',availability:'0',carrier:query.carrier,imageFlag:'0',sort:'+itemPrice'};
- async function call(job,page=1,extra={}){
+// A queue entry advances only after a successful response. Pause and retry keep the exact page.
+async function runTask(t,credentials,signal,onPage,notify,request=fetchPage){
+ async function call(job,extra={},action=''){
   if(signal.aborted)throw abortError();
-  if(requests)await pause(2500,signal);
-  if(signal.aborted)throw abortError();
-  const params=new URLSearchParams({...base,page:String(page),genreInformationFlag:page===1?'1':'0',elements:ITEM_FIELDS+(page===1?',itemPrice,genreInformation':''),...extra});
+  const params=new URLSearchParams({...t.base,...credentials,hits:String(PAGE_SIZE),page:String(job.page),
+    sort:job.reverse?'-itemPrice':'+itemPrice',genreInformationFlag:job.page===1&&!job.reverse?'1':'0',
+    elements:ITEM_FIELDS+(job.page===1&&!job.reverse?',itemPrice,genreInformation':''),...extra});
   if(job.genre)params.set('genreId',job.genre);
-  if(job.low>0)params.set('minPrice',String(job.low));
+  if(job.low)params.set('minPrice',String(job.low));
   if(job.high<999999999)params.set('maxPrice',String(job.high));
-  const data=await request(params,signal,notify);requests++;
+  const pages=job.count===null?'…':Math.max(1,Math.min(t.limit||MAX_PAGES,Math.ceil(job.count/PAGE_SIZE)));
+  const stage=action||((job.reverse?'反向补查':'正在获取')+'第 '+job.page+' / '+pages+' 页');
+  const info=(t.priceFallback?'分类结果不足，正在按价格补查。\n':'')+summary(t)+'\n'+stage+' · 待处理 '+t.queue.length+' 批 · '+diagnostics(t);
+  notify(info);
+  const data=await request(params,signal,s=>notify(info+'\n'+s));
   if(signal.aborted)throw abortError();
-  if(!Number.isSafeInteger(Number(data.count))||Number(data.count)<0)throw Error('API 未返回有效总数，无法确认全店分批范围。');
+  t.requests++;
   return data;
  }
- function add(data){pendingItems.push(...appendItems(collected,data.items,query.carrier));}
- function publish(){if(pendingItems.length){onPage(pendingItems,{append:true,total,requests,finished,pending:queue.length});pendingItems=[];}}
- while(queue.length){
-  const job=queue.shift(),signature=[job.genre,job.low,job.high].join(':');
-  if(visited.has(signature))continue;visited.add(signature);
-  const label=`分类 ${job.genre||'全部'}，价格 ${job.low||'不限'}～${job.high===999999999?'不限':job.high}`;
-  notify(`全店获取中：已整理 ${collected.size} 件；完成 ${finished} 批，待检查 ${queue.length+1} 批。\n正在检查 ${label}。`);
-  const first=await call(job);const count=Number(first.count);
-  if(requests===1)total=count;
-  add(first);publish();
-  if(count>3000){
-   const genres=childGenres(first,job.genre,job.ancestors);
-   if(genres.length){queue.unshift(...genres.map(genre=>({...job,genre,ancestors:[...job.ancestors,job.genre]})));continue;}
-   if(job.high-job.low>1){
-    // Use the actual price span instead of probing mostly empty ranges up to 1 billion.
-    const last=await call(job,1,{hits:'1',sort:'-itemPrice',genreInformationFlag:'0',elements:'count,itemPrice'});
-    const unwrap=r=>r?.Item||r?.item||r||{};
-    const price=r=>{const v=unwrap(r).itemPrice;return v===undefined||v===null||v===''?NaN:Number(v);};
-    const low=price(first.items[0]),high=price(last.items[0]);
-    const known=Number.isFinite(low)&&Number.isFinite(high)&&low<=high;
-    if(Number(last.count)!==count)warnings.push(`${label}：拆分查询期间商品总数发生变化。`);
-    // Equal prices cannot be separated by price; report saturation rather than repeating queries.
-    if(!known||low!==high){
-     let middle=known?Math.floor((low+high)/2):Math.floor((job.low+job.high)/2);
-     middle=Math.max(job.low+1,Math.min(job.high-1,middle));
-     queue.unshift({...job,high:middle},{...job,low:middle});continue;
-    }
+ while(t.queue.length){
+  const job=t.queue[0];
+  if(job.count!==null&&!t.limit&&!job.reverse&&job.count>MAX_ITEMS&&!job.partitioned){
+   job.partitioned=true;
+   if(!t.priceFallback&&job.genres.length&&job.ancestors.length<12){
+    t.usedGenres=true;
+    const children=job.genres.map(g=>newBatch(g,job.low,job.high,[...job.ancestors,job.genre]));
+    t.queue.splice(0,1,...children);
+    continue;
    }
-   warnings.push(`${label}：${count} 件，已无法继续拆分，最多读取 3000 件。`);
+   if(job.low<job.high)job.split=true;
   }
-  const pages=Math.min(100,Math.ceil(count/30));let localCount=first.items.length;
-  for(let page=2;page<=pages;page++){
-   notify(`全店获取中：已整理 ${collected.size} / 初始 ${total} 件。\n${label}，第 ${page}/${pages} 页；待处理 ${queue.length} 批。`);
-   const data=await call(job,page);add(data);localCount+=data.items.length;publish();
-   if(!data.items.length){warnings.push(`${label}：第 ${page} 页提前返回空结果。`);break;}
+  if(job.split){
+   // Probe the actual range. Split only between integer prices, never fetch a boundary twice.
+   const last=await call(job,{hits:'1',page:'1',sort:'-itemPrice',genreInformationFlag:'0',elements:'count,itemPrice'},'正在确定分批价格范围');
+   const low=job.firstPrice,high=priceOf(last.items[0]);
+   if(low!==null&&high!==null&&low>=job.low&&high<=job.high&&low<high){
+    const mid=Math.floor((low+high)/2);
+    t.queue.splice(0,1,newBatch(job.genre,job.low,mid,job.ancestors),newBatch(job.genre,mid+1,job.high,job.ancestors));
+    continue;
+   }
+   // A single price cannot be divided further. Read from both ends within the API page cap.
+   job.split=false;
+   t.notes.add('部分商品价格相同或价格范围不可用，已尝试从两端补查。');
   }
-  if(count<=3000&&localCount<count)warnings.push(`${label}：API 报告 ${count} 件，分页只返回 ${localCount} 条。`);
-  finished++;publish();
+  // Continuing a preview may already have exhausted its forward pages.
+  if(!job.reverse&&job.count!==null&&job.page>Math.min(MAX_PAGES,Math.ceil(job.count/PAGE_SIZE))){
+   job.reverse=true;job.page=1;
+  }
+  const data=await call(job);
+  if(t.total===null)t.total=data.count;
+  if(job.count===null)job.count=data.count;
+  const pages=Math.min(t.limit||MAX_PAGES,Math.ceil(job.count/PAGE_SIZE));
+  const expected=Math.min(PAGE_SIZE,job.count-(job.page-1)*PAGE_SIZE);
+  if(!data.items.length&&expected>0){
+   t.empty++;
+   if(!job.emptyRetry){job.emptyRetry=true;continue;}
+  }
+  job.emptyRetry=false;
+  if(data.items.length<expected)t.short++;
+  addItems(t,job,data.items,onPage);
+  if(job.page===1&&!job.reverse){
+   job.firstPrice=priceOf(data.items[0]);
+   job.genres=childGenres(data,job.genre,job.ancestors);
+  }
+  job.page++;
+  if(job.page<=pages&&job.seen.size<job.count)continue;
+  if(t.limit&&job.count>t.seen.size){
+   // Manual page limits are previews. Continue reuses the same products and selections.
+   return {limited:true,pages:job.page-1};
+  }
+  if(job.seen.size<job.count&&!job.reverse){
+   job.reverse=true;job.page=1;continue;
+  }
+  if(job.seen.size<job.count)t.notes.add('部分批次去重后不足，可能存在同价商品、缺失或重复结果。');
+  t.finished++;t.queue.shift();
+  // Category facets can omit uncategorized products. Only then do one price-only pass.
+  if(!t.queue.length&&t.usedGenres&&!t.priceFallback&&t.seen.size<t.total){
+   t.priceFallback=true;
+   t.queue.push(newBatch());
+  }
  }
- notify(`已整理 ${collected.size} 件，正在复核全店总数…`);
- const final=await call({genre:'',low:0,high:999999999},1,{hits:'1',genreInformationFlag:'0',elements:'count,itemCode'});
- const finalTotal=Number(final.count);
- if(total!==finalTotal)warnings.push(`获取期间 API 总数从 ${total} 变为 ${finalTotal}，商品数据发生变化。`);
- if(collected.size!==finalTotal)warnings.push(`去重后 ${collected.size} 件，与 API 当前总数 ${finalTotal} 件不一致。`);
- return {total:finalTotal,initialTotal:total,count:collected.size,requests,batches:finished,warnings,incomplete:warnings.length>0};
+ const final=await call(newBatch(),{hits:'1',genreInformationFlag:'0',elements:'count,itemCode'},'正在复核匹配总数');
+ return {total:final.count,complete:t.total===final.count&&t.seen.size===final.count};
 }
 
 (() => {
- const $=id=>document.getElementById(id);let products=[],selected=new Set(),current='',controller=null,viewPage=1,tableStamp='';
+ const $=id=>document.getElementById(id);let products=[],selected=new Set(),current='',controller=null,viewPage=1,tableStamp='',task=null;
  function message(text,error=false){$('status').textContent=text;$('status').className=error?'error':'';}
  function key(p){return p.apiCode||p.url;}
- function visible(){const term=$('filter').value.trim().toLowerCase();if(!term)return products;return products.filter(p=>`${p.id} ${p.name} ${p.apiCode} ${p.caption}`.toLowerCase().includes(term));}
+ // Extend filtered results only for new items. Avoid rescanning every caption for each page.
+ let filtered=[],lastTerm='',scanned=0,source=null;
+ function visible(){
+  const term=$('filter').value.trim().toLowerCase();
+  if(source!==products||term!==lastTerm){
+   source=products;lastTerm=term;scanned=0;filtered=[];
+  }
+  if(!term)return products;
+  for(;scanned<products.length;scanned++){
+   const p=products[scanned];
+   if((p.id+' '+p.name+' '+p.apiCode+' '+p.caption).toLowerCase().includes(term))filtered.push(p);
+  }
+  return filtered;
+ }
  function chosen(){return visible().filter(p=>selected.has(key(p)));}
- function updateSelection(){const list=visible(),count=chosen().length;$('counter').textContent=`${products.length} 件商品 · 显示 ${list.length} 件 · 选中 ${count} 件`;for(const id of ['copyUrls','copyInfo','exportCsv'])$(id).disabled=count===0;$('selectAll').disabled=!list.length;$('selectAll').checked=!!list.length&&count===list.length;$('selectAll').indeterminate=count>0&&count<list.length;}
+ function updateSelection(){
+  const list=visible();
+  let count=selected.size;
+  if(list!==products){count=0;for(const p of list)if(selected.has(key(p)))count++;}
+  $('counter').textContent=products.length+' 件商品 · 显示 '+list.length+' 件 · 选中 '+count+' 件';
+  for(const id of ['copyUrls','copyInfo','exportCsv'])$(id).disabled=count===0;
+  $('selectAll').disabled=!list.length;
+  $('selectAll').checked=!!list.length&&count===list.length;
+  $('selectAll').indeterminate=count>0&&count<list.length;
+ }
  function cell(tr,text,className=''){const td=document.createElement('td');td.textContent=text;td.className=className;tr.append(td);return td;}
  function link(href,text){const a=document.createElement('a');a.href=href;a.textContent=text;a.target='_blank';a.rel='noopener noreferrer';return a;}
  function showDetail(p){current=key(p);$('detail').hidden=false;$('facts').replaceChildren();const values=[['商品管理番号 / URL ID',p.id],['API itemCode',p.apiCode],['商品名',p.name],['キャッチコピー',p.catchcopy],['说明版本',p.carrier],['商品 URL',p.url]];for(const [label,value]of values){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;if(label==='商品 URL'&&value)dd.append(link(value,value));else dd.textContent=value||'未返回';$('facts').append(dt,dd);}$('caption').textContent=p.caption||'API 未返回商品说明';for(const row of $('results').children)row.classList.toggle('active',row.dataset.key===current);}
  function render(){const body=$('results');const list=visible();const shown=list.slice((Math.min(viewPage,Math.max(1,Math.ceil(list.length/100)))-1)*100,Math.min(viewPage,Math.max(1,Math.ceil(list.length/100)))*100);const stamp=JSON.stringify([products.length===0,current,shown.map(p=>[key(p),selected.has(key(p))])]);const redraw=stamp!==tableStamp;tableStamp=stamp;if(redraw)body.replaceChildren();if(redraw&&!list.length){const tr=document.createElement('tr');const td=cell(tr,products.length?'没有符合筛选条件的商品。':'尚无商品结果。','empty');td.colSpan=4;body.append(tr);}const pageCount=Math.max(1,Math.ceil(list.length/100));viewPage=Math.min(viewPage,pageCount);$('resultPage').textContent=`第 ${viewPage} / ${pageCount} 页`;$('prevResults').disabled=viewPage<=1;$('nextResults').disabled=viewPage>=pageCount;if(redraw)for(const p of shown){const tr=document.createElement('tr');tr.dataset.key=key(p);tr.classList.toggle('active',key(p)===current);const check=document.createElement('input');check.type='checkbox';check.checked=selected.has(key(p));check.setAttribute('aria-label',`选择 ${p.id||p.name}`);check.onchange=()=>{check.checked?selected.add(key(p)):selected.delete(key(p));updateSelection();};cell(tr,'').append(check);cell(tr,p.id||'未返回','id');const nameCell=cell(tr,'','name'),button=document.createElement('button');button.className='title-button';button.textContent=p.name||'无商品名';button.onclick=()=>{showDetail(p);$('detail').scrollIntoView({behavior:'smooth',block:'start'});};nameCell.append(button);if(p.url){nameCell.append(document.createElement('br'),link(p.url,'商品页面'));}const action=document.createElement('button');action.textContent='复制资料';action.onclick=()=>copy(toInfo(p),'已复制这件商品的补录资料。');cell(tr,'').append(action);body.append(tr);}updateSelection();}
  async function copy(text,success){try{if(!navigator.clipboard)throw Error('当前浏览器不支持复制，请使用 HTTPS 页面。');await navigator.clipboard.writeText(text);message(success);}catch(e){message(`复制失败：${e.message}。可尝试导出 CSV。`,true);}}
- function running(value){$('search').disabled=value;$('allShop').disabled=value;$('stop').disabled=!value;for(const id of ['shop','keyword','excluded','maxPages','availability','carrier','applicationId','accessKey'])$(id).disabled=value;}
- $('searchForm').onsubmit=async event=>{event.preventDefault();if(controller)return;const allShop=event.submitter?.id!=='search';let query;try{query={applicationId:$('applicationId').value.trim(),accessKey:$('accessKey').value.trim(),shop:parseShop($('shop').value),keyword:$('keyword').value.trim(),excluded:$('excluded').value.trim(),maxPages:Number($('maxPages').value),availability:$('availability').value,carrier:$('carrier').value};if(!query.applicationId||!query.accessKey)throw Error('请填写 Application ID 和 Access Key。');}catch(e){message(e.message,true);return;}
-  controller=new AbortController();viewPage=1;tableStamp='';products=[];selected=new Set();current='';$('filter').value='';$('detail').hidden=true;$('credentials').open=false;render();running(true);
-  try{const result=await (allShop?retrieveAll:retrieve)(query,controller.signal,items=>{products.push(...items);for(const p of items)selected.add(key(p));render();},message);message(allShop?(result.incomplete?`全店分批获取结束，但尚未确认完整。已保留 ${result.count} 件。\n${result.warnings.join('\n')}`:`全店分批获取结束，共 ${result.count} 件，与 API 查询前后总数一致。完成 ${result.batches} 批，使用 ${result.requests} 次请求。`):result.incomplete?`已获取 ${result.count} 件；API 显示共有 ${result.total} 件，结果尚不完整。请缩小关键词范围，或调整最多获取页数。`:`获取完成，共 ${result.count} 件。选中商品后可复制补录资料。`);if(products[0])showDetail(products[0]);}
-  catch(e){message(e.name==='AbortError'?`已停止，保留已获取的 ${products.length} 件商品。`:`获取失败：${e.message}\n已保留 ${products.length} 件商品，可复制或导出。`,e.name!=='AbortError');}
-  finally{controller=null;running(false);}
+ function running(value){
+  for(const id of ['search','allShop','shop','keyword','excluded','maxPages','availability','carrier','applicationId','accessKey'])$(id).disabled=value;
+  $('stop').disabled=!value;
+  $('resume').hidden=value||!task;
+ }
+ function append(items){
+  products.push(...items);
+  for(const p of items)selected.add(key(p));
+  render();
+ }
+ async function run(){
+  const credentials={applicationId:$('applicationId').value.trim(),accessKey:$('accessKey').value.trim()};
+  if(!credentials.applicationId||!credentials.accessKey){
+   $('credentials').open=true;message('请填写 Application ID 和 Access Key。',true);return;
+  }
+  const t=task;
+  controller=new AbortController();
+  $('credentials').open=false;
+  running(true);
+  try{
+   const result=await runTask(t,credentials,controller.signal,append,message);
+   if(result.limited){
+    message(summary(t)+'\n已读 '+result.pages+' 页，当前设置为最多 '+t.limit+' 页。点「继续获取全部」自动补查剩余商品。\n'+diagnostics(t));
+   }else{
+    const report=result.complete?'获取完成，共 '+t.seen.size+' 件，与查询前后的 API 总数一致。':
+      '尚未确认完整。已保留 '+t.seen.size+' 件，API 开始时 '+t.total+' 件，结束时 '+result.total+' 件。';
+    message(report+'\n'+diagnostics(t)+' · 请求 '+t.requests+' 次'+
+      (result.complete?'':'\n'+[...t.notes,'可导出已获取的商品，或按更小范围分批查询。'].join('\n')),!result.complete);
+    task=null;
+   }
+   if(!current&&products[0])showDetail(products[0]);
+  }catch(e){
+   const paused=e.name==='AbortError';
+   message((paused?'已暂停。':'请求失败，'+e.message)+' '+summary(t)+'\n可继续获取或导出当前结果。请保留此页面。',!paused);
+  }finally{controller=null;running(false);}
+ }
+ function readQuery(){
+  return {shop:parseShop($('shop').value),keyword:$('keyword').value.trim(),excluded:$('excluded').value.trim(),
+          maxPages:Number($('maxPages').value),availability:$('availability').value,carrier:$('carrier').value};
+ }
+ $('searchForm').onsubmit=event=>{
+  event.preventDefault();if(controller)return;
+  try{
+   const query=readQuery();
+   if(!$('applicationId').value.trim()||!$('accessKey').value.trim()){
+    $('credentials').open=true;throw Error('请填写 Application ID 和 Access Key。');
+   }
+   if(task&&products.length&&!confirm('重新查询会清空本次进度。要重新开始吗？'))return;
+   task=newTask(query,event.submitter?.id!=='search');
+   task.filters=query;
+   viewPage=1;tableStamp='';products=[];selected=new Set();current='';$('filter').value='';
+   $('detail').hidden=true;$('facts').replaceChildren();$('caption').textContent='';
+   render();run();
+  }catch(e){message(e.message,true);}
+ };
+ $('resume').onclick=()=>{
+  if(!task||controller)return;
+  for(const [id,value] of Object.entries(task.filters))$(id).value=value;
+  task.limit=0;$('maxPages').value='0';
+  run();
  };
  $('stop').onclick=()=>controller?.abort();let filterTimer;$('filter').oninput=()=>{clearTimeout(filterTimer);filterTimer=setTimeout(()=>{viewPage=1;render();},150);};$('prevResults').onclick=()=>{viewPage--;render();};$('nextResults').onclick=()=>{viewPage++;render();};
  $('selectAll').onchange=()=>{for(const p of visible())$('selectAll').checked?selected.add(key(p)):selected.delete(key(p));render();};
  $('copyUrls').onclick=()=>{const urls=chosen().map(p=>p.url).filter(Boolean);if(!urls.length)return message('所选商品没有可复制的 URL。',true);copy(urls.join('\n'),`已复制 ${urls.length} 个商品 URL。`);};
- $('copyInfo').onclick=()=>copy(chosen().map(toInfo).join('\n\n────────────────────\n\n'),`已复制 ${chosen().length} 件商品的补录资料，可直接粘贴。`);
+ $('copyInfo').onclick=()=>{const items=chosen();copy(items.map(toInfo).join('\n\n────────────────────\n\n'),`已复制 ${items.length} 件商品的补录资料，可直接粘贴。`);};
  $('copyOne').onclick=()=>{const p=products.find(p=>key(p)===current);if(p)copy(toInfo(p),'已复制这件商品的补录资料。');};
- $('exportCsv').onclick=()=>{const url=URL.createObjectURL(new Blob([toCsv(chosen())],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='rakuten_code_info.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);message(`已导出 ${chosen().length} 件商品的补录资料。`);};
+ $('exportCsv').onclick=()=>{const items=chosen(),url=URL.createObjectURL(new Blob([toCsv(items)],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='rakuten_code_info.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);message(`已导出 ${items.length} 件商品的补录资料。`);};
 })();
 </script></main></body></html>
