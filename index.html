@@ -7,14 +7,25 @@
 <title>乐天 · code 补录资料</title>
 <style>
 :root{font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#24312e;background:#f5f7f6;font-size:14px}*{box-sizing:border-box}body{margin:0}main{max-width:1440px;padding:32px 24px;margin:auto}h1{font-size:26px;letter-spacing:-.5px;margin:0 0 8px}h2{font-size:17px;margin:0 0 14px}p{line-height:1.7}.muted{color:#697871}header{margin-bottom:24px}.panel{background:#fff;border:1px solid #dce4df;border-radius:12px;padding:20px;margin-bottom:18px}.row{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.field{display:flex;flex-direction:column;gap:7px;flex:1;min-width:160px}label{font-weight:600}input,select,button{font:inherit;border-radius:7px;padding:10px 12px}input,select{border:1px solid #c7d3cc;background:#fff;min-width:0;color:inherit}input:focus,select:focus,button:focus-visible,summary:focus-visible{outline:2px solid #15734d;outline-offset:2px}button{border:1px solid #ccd8d0;background:#fff;color:#24312e;cursor:pointer;white-space:nowrap}button.primary{background:#176849;border-color:#176849;color:#fff}button:disabled{opacity:.45;cursor:default}details>summary{cursor:pointer;color:#52685b}details .row{margin-top:16px}.credentials{margin-bottom:18px}.advanced{margin-top:16px}#status{margin:16px 0 0;color:#53665b;white-space:pre-wrap}#status.error{color:#b42318}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}.toolbar input{margin-left:auto;min-width:200px}.counter{font-weight:600;margin-right:8px}.table-wrap{overflow:auto;max-height:62vh;border:1px solid #e0e6e2;border-radius:8px}table{width:100%;min-width:840px;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #e7ece9;padding:12px;vertical-align:top}th{position:sticky;top:0;background:#f3f7f4;font-weight:600;z-index:1}tr.active td{background:#edf7f0}th:first-child,td:first-child{width:40px}input[type=checkbox]{accent-color:#176849;width:17px;height:17px;cursor:pointer}.name{max-width:480px;line-height:1.65}.id{font-family:ui-monospace,Consolas,monospace;white-space:nowrap}a{color:#146a49;overflow-wrap:anywhere}.title-button{border:0;background:none;padding:0;white-space:normal;text-align:left;line-height:1.65;color:#146a49}.empty{text-align:center;padding:52px;color:#6d7f74}.detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px}#detail[hidden]{display:none}dl{display:grid;grid-template-columns:130px minmax(0,1fr);gap:10px;margin:0}dt{color:#6a7a70}dd{margin:0;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8;background:#f7f9f7;padding:16px;border-radius:8px;max-height:440px;overflow:auto}footer{font-size:12px;color:#748279;line-height:1.8;padding:0 2px}footer a{color:inherit}@media(max-width:700px){main{padding:20px 12px}.panel{padding:15px}.field{min-width:100%;flex:1}.toolbar input{width:100%;margin-left:0}dl{grid-template-columns:105px minmax(0,1fr)}h1{font-size:23px}}
+#apiState{margin-left:10px;font-size:13px;font-weight:400;color:#176849}
+#apiState.error{color:#b42318}
+.remember-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin-top:12px}
+.remember-row label{display:flex;align-items:center;gap:5px;font-weight:500;cursor:pointer}
+.remember-row small{color:#52685b}
+#forgetApi{padding:5px 10px;font-size:13px}
 </style>
 </head>
 <body><main>
 <header><h1>乐天 · code 补录资料</h1><div class="muted">输入店铺，一键获取补录需要的商品编号、名称和说明。</div></header>
 <section class="panel" aria-label="商品查询">
-<details class="credentials" id="credentials" open><summary>API 设置</summary><div class="row">
+<details class="credentials" id="credentials" open><summary>API 设置<span role="status" id="apiState"></span></summary><div class="row">
  <div class="field"><label for="applicationId">Application ID</label><input id="applicationId" autocomplete="off" placeholder="输入 Application ID"></div>
  <div class="field"><label for="accessKey">Access Key</label><input id="accessKey" type="password" autocomplete="off" placeholder="输入 Access Key"></div>
+</div>
+<div class="remember-row">
+ <label><input type="checkbox" id="rememberApi" autocomplete="off">在此浏览器记住 API 设置</label>
+ <button id="forgetApi" type="button">清除记录</button>
+ <small>下次自动填入两项。共用电脑请勿勾选。</small>
 </div></details>
 <form id="searchForm"><div class="row">
  <div class="field"><label for="shop">店铺</label><input id="shop" value="lovestyle" placeholder="店铺代码或店铺 URL" required></div>
@@ -34,7 +45,7 @@
 <div class="table-wrap"><table><thead><tr><th><input id="selectAll" type="checkbox" aria-label="选择全部筛选结果" disabled></th><th>商品管理番号 / URL ID</th><th>商品名</th><th>资料</th></tr></thead><tbody id="results"><tr><td colspan="4" class="empty">获取后，商品会显示在这里。</td></tr></tbody></table></div><div class="toolbar" style="margin:14px 0 0"><button id="prevResults" disabled>上一页</button><span id="resultPage">第 1 / 1 页</span><button id="nextResults" disabled>下一页</button><span class="muted">每页显示 100 件；复制和导出包含全部勾选的筛选结果。</span></div>
 </section>
 <section id="detail" class="panel" hidden aria-label="商品详情"><div class="detail-head"><h2>商品详情</h2><button id="copyOne">复制这件商品资料</button></div><div><dl id="facts"></dl><h3>API 商品说明</h3><pre id="caption"></pre></div></section>
-<footer>仅获取 API 返回的信息，不生成或推测内部 code、各颜色数量和自由选择项。商品说明中包含的型号、数量与顔料／染料文字会原样保留。<br>API 设置仅用于本次页面请求，不保存在本机。<a href="https://webservice.rakuten.co.jp/documentation/ichiba-item-search" target="_blank" rel="noopener noreferrer">乐天 API 文档</a></footer>
+<footer>仅获取 API 返回的信息，不生成或推测内部 code、各颜色数量和自由选择项。商品说明中包含的型号、数量与顔料／染料文字会原样保留。<br>勾选后，API 设置仅保存在此浏览器，查询时发送给乐天。取消勾选可删除保存的记录。<a href="https://webservice.rakuten.co.jp/documentation/ichiba-item-search" target="_blank" rel="noopener noreferrer">乐天 API 文档</a></footer>
 <script>
 'use strict';
 const ITEM_FIELDS='count,pageCount,itemCode,itemUrl,itemName,catchcopy,itemCaption';
@@ -75,7 +86,7 @@ async function fetchPage(params,signal,notify){
   const timer=setTimeout(cancel,25000);
   let response,body,issue='';
   try{
-   response=await fetch(ENDPOINT+'?'+params.toString(),{signal:request.signal,credentials:'omit',referrerPolicy:'no-referrer'});
+   response=await fetch(ENDPOINT+'?'+params.toString(),{signal:request.signal,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
    body=await response.text();
    if([408,429,500,502,503,504].includes(response.status))issue='API 暂时不可用（HTTP '+response.status+'）';
   }catch(e){
@@ -276,8 +287,101 @@ async function runTask(t,credentials,signal,onPage,notify,request=fetchPage){
  function showDetail(p){current=key(p);$('detail').hidden=false;$('facts').replaceChildren();const values=[['商品管理番号 / URL ID',p.id],['API itemCode',p.apiCode],['商品名',p.name],['キャッチコピー',p.catchcopy],['说明版本',p.carrier],['商品 URL',p.url]];for(const [label,value]of values){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;if(label==='商品 URL'&&value)dd.append(link(value,value));else dd.textContent=value||'未返回';$('facts').append(dt,dd);}$('caption').textContent=p.caption||'API 未返回商品说明';for(const row of $('results').children)row.classList.toggle('active',row.dataset.key===current);}
  function render(){const body=$('results');const list=visible();const shown=list.slice((Math.min(viewPage,Math.max(1,Math.ceil(list.length/100)))-1)*100,Math.min(viewPage,Math.max(1,Math.ceil(list.length/100)))*100);const stamp=JSON.stringify([products.length===0,current,shown.map(p=>[key(p),selected.has(key(p))])]);const redraw=stamp!==tableStamp;tableStamp=stamp;if(redraw)body.replaceChildren();if(redraw&&!list.length){const tr=document.createElement('tr');const td=cell(tr,products.length?'没有符合筛选条件的商品。':'尚无商品结果。','empty');td.colSpan=4;body.append(tr);}const pageCount=Math.max(1,Math.ceil(list.length/100));viewPage=Math.min(viewPage,pageCount);$('resultPage').textContent=`第 ${viewPage} / ${pageCount} 页`;$('prevResults').disabled=viewPage<=1;$('nextResults').disabled=viewPage>=pageCount;if(redraw)for(const p of shown){const tr=document.createElement('tr');tr.dataset.key=key(p);tr.classList.toggle('active',key(p)===current);const check=document.createElement('input');check.type='checkbox';check.checked=selected.has(key(p));check.setAttribute('aria-label',`选择 ${p.id||p.name}`);check.onchange=()=>{check.checked?selected.add(key(p)):selected.delete(key(p));updateSelection();};cell(tr,'').append(check);cell(tr,p.id||'未返回','id');const nameCell=cell(tr,'','name'),button=document.createElement('button');button.className='title-button';button.textContent=p.name||'无商品名';button.onclick=()=>{showDetail(p);$('detail').scrollIntoView({behavior:'smooth',block:'start'});};nameCell.append(button);if(p.url){nameCell.append(document.createElement('br'),link(p.url,'商品页面'));}const action=document.createElement('button');action.textContent='复制资料';action.onclick=()=>copy(toInfo(p),'已复制这件商品的补录资料。');cell(tr,'').append(action);body.append(tr);}updateSelection();}
  async function copy(text,success){try{if(!navigator.clipboard)throw Error('当前浏览器不支持复制，请使用 HTTPS 页面。');await navigator.clipboard.writeText(text);message(success);}catch(e){message(`复制失败：${e.message}。可尝试导出 CSV。`,true);}}
+ // Opt-in, device-local autofill. A non-exportable key avoids storing raw credentials,
+ // but scripts on this origin and users of this browser profile can still use them.
+ function localRecord(action,value){
+  return new Promise((resolve,reject)=>{
+   const open=indexedDB.open('rakuten-code-autofill',1);
+   open.onupgradeneeded=()=>open.result.createObjectStore('settings');
+   open.onerror=()=>reject(open.error);
+   let blocked=false;
+   open.onblocked=()=>{blocked=true;reject(Error('blocked'));};
+   open.onsuccess=()=>{
+    const db=open.result;
+    if(blocked){db.close();return;}
+    try{
+     const tx=db.transaction('settings',action==='read'?'readonly':'readwrite');
+     const store=tx.objectStore('settings');
+     const op=action==='read'?store.get('api'):action==='save'?store.put(value,'api'):store.delete('api');
+     tx.oncomplete=()=>resolve(op.result);
+     tx.onabort=()=>reject(tx.error);
+    }catch(err){reject(err);}
+    finally{db.close();}
+   };
+  });
+ }
+ function setupAutofill(){
+  const app=$('applicationId'),access=$('accessKey'),remember=$('rememberApi'),clear=$('forgetApi');
+  const state=$('apiState');
+  let revision=0,timer,queue=Promise.resolve();
+  remember.checked=false;
+  function status(text,error=false){
+   state.textContent=text;state.classList.toggle('error',error);
+  }
+  function schedule(immediate=false){
+   clearTimeout(timer);timer=null;
+   const id=++revision;
+   const enabled=remember.checked;
+   const write=()=>{
+    timer=null;
+    if(id!==revision)return;
+    const settings={applicationId:app.value.trim(),accessKey:access.value.trim()};
+    const save=enabled&&settings.applicationId&&settings.accessKey;
+    status(save?'正在保存…':'正在清除…');
+    // Serialize changes so a late write cannot undo a user's clear action.
+    queue=queue.then(async()=>{
+     if(id!==revision)return;
+     if(!save){
+      await localRecord('delete');
+      if(id===revision)status(enabled?'填完两项后自动保存':'已清除本机记录');
+      return;
+     }
+     const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+     const iv=crypto.getRandomValues(new Uint8Array(12));
+     const bytes=new TextEncoder().encode(JSON.stringify(settings));
+     const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,bytes);
+     if(id!==revision)return;
+     await localRecord('save',{key,iv,data});
+     if(id===revision)status('已保存在此浏览器');
+    }).catch(()=>{
+     if(id===revision)status(save?'未能保存，请检查浏览器存储权限':'清除失败，请清除此站点的浏览器数据',true);
+    });
+   };
+   if(immediate)write();
+   else {status('等待保存…');timer=setTimeout(write,500);}
+  }
+  remember.onchange=()=>schedule(true);
+  clear.onclick=()=>{
+   app.value='';access.value='';remember.checked=false;schedule(true);
+  };
+  for(const field of [app,access]){
+   field.oninput=()=>{
+    if(remember.checked)schedule();
+    else if(!revision)revision++;
+   };
+   field.onchange=()=>{if(remember.checked)schedule(true);};
+  }
+  async function restore(){
+   try{
+    const record=await localRecord('read');
+    if(!record||revision)return;
+    const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:record.iv},record.key,record.data);
+    const values=JSON.parse(new TextDecoder().decode(bytes));
+    if(typeof values.applicationId!=='string'||typeof values.accessKey!=='string'||!values.applicationId||!values.accessKey)throw Error();
+    if(revision||app.value||access.value)return;
+    app.value=values.applicationId;access.value=values.accessKey;
+    remember.checked=true;
+    status('已自动填入');
+   }catch{
+    if(!revision)status('未能读取本机记录，仍可手动输入',true);
+   }
+  }
+  restore();
+  return ()=>{if(remember.checked&&timer!==null&&timer!==undefined)schedule(true);};
+ }
+ const flushAutofill=setupAutofill();
  function running(value){
-  for(const id of ['search','allShop','shop','keyword','excluded','maxPages','availability','carrier','applicationId','accessKey'])$(id).disabled=value;
+  for(const id of ['search','allShop','shop','keyword','excluded','maxPages','availability','carrier','applicationId','accessKey','rememberApi','forgetApi'])$(id).disabled=value;
   $('stop').disabled=!value;
   $('resume').hidden=value||!task;
  }
@@ -291,6 +395,7 @@ async function runTask(t,credentials,signal,onPage,notify,request=fetchPage){
   if(!credentials.applicationId||!credentials.accessKey){
    $('credentials').open=true;message('请填写 Application ID 和 Access Key。',true);return;
   }
+  flushAutofill();
   const t=task;
   controller=new AbortController();
   $('credentials').open=false;
